@@ -84,6 +84,12 @@ TABS: dict[str, tuple[str, str]] = {
     "문건/송달내역": ("/pgj/pgj15A/selectDlvrOfdocDtsDtl.on", "dma_srchDlvrOfdocDts"),
 }
 
+# 탭별로 "내역 없음"을 판단할 응답 목록 키
+RECORD_LISTS: dict[str, tuple[str, ...]] = {
+    "기일내역": ("dlt_dxdyDtsLst",),
+    "문건/송달내역": ("dlt_ofdocDtsLst", "dlt_dlvrDtsLst"),
+}
+
 DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -136,6 +142,19 @@ def normalize_case_number(case_number: str) -> str:
     if int(serial) == 0:
         raise InvalidInputError(f"사건번호의 번호 부분은 1 이상이어야 합니다: {case_number!r}")
     return f"{year}0130{serial.zfill(6)}"
+
+
+def is_ended(case_basic: dict[str, Any]) -> bool | None:
+    """사건내역의 dma_csBasInf로 종국 여부를 판단한다. 근거가 없으면 None.
+
+    사이트 화면은 종국구분코드 "000"을 미종국으로 본다.
+    """
+    code = case_basic.get("ultmtDvsCd")
+    if (code and code != "000") or case_basic.get("csUltmtYmd"):
+        return True
+    if code == "000":
+        return False
+    return None
 
 
 def court_code(court: str) -> str:
@@ -248,6 +267,66 @@ class CourtAuctionClient:
         if tab == "사건내역" and not data.get("dma_csBasInf"):
             raise CaseNotFoundError(f"{court}에서 사건 {case_number}을(를) 찾지 못했습니다.")
         return data
+
+    def fetch_checked(self, court: str, case_number: str, tab: str) -> dict[str, Any]:
+        """``fetch``와 같되, 결과가 모호하면 사건내역을 한 번 더 조회해 확인한다.
+
+        - 내역 목록이 모두 비면 응답에 ``_note``(이 라이브러리가 붙인 판정)를 넣는다.
+        - 없는 사건이면 경로와 관계없이 CaseNotFoundError를 던진다. 사이트는 이 경우
+          기일·문건 조회에 HTTP 500을 준다.
+        - 내역 목록 키가 없거나 목록이 아니면 응답 형식이 바뀐 것으로 보고 ApiError를 던진다.
+        """
+        if tab not in RECORD_LISTS:
+            return self.fetch(court, case_number, tab)
+        try:
+            data = self.fetch(court, case_number, tab)
+        except ApiError as err:
+            if err.status_code != 500:
+                raise
+            try:
+                self.get_case_info(court, case_number)
+            except CaseNotFoundError as not_found:
+                raise not_found from err
+            except CourtAuctionError:
+                pass
+            raise
+        for key in RECORD_LISTS[tab]:
+            if not isinstance(data.get(key), list):
+                raise ApiError(
+                    f"응답에 {key} 목록이 없습니다. 사이트 응답 형식이 바뀌었을 수 있습니다."
+                )
+        if any(data[key] for key in RECORD_LISTS[tab]):
+            return data
+        return {**data, "_note": self._explain_empty(court, case_number, tab)}
+
+    def _explain_empty(self, court: str, case_number: str, tab: str) -> dict[str, Any]:
+        try:
+            basic = self.get_case_info(court, case_number)["dma_csBasInf"]
+        except CaseNotFoundError:
+            raise
+        except CourtAuctionError as err:
+            return {"status": "unknown", "message": f"사건내역으로 확인하지 못했습니다: {err}"}
+
+        facts = {key: basic.get(key) for key in ("ultmtDvsCd", "csUltmtYmd", "expCsNo")}
+        ended = is_ended(basic)
+        if basic.get("expCsNo"):
+            status = "exception_case"
+            message = "예외처리사건으로 지정된 사건입니다. 사이트는 이런 사건의 상세내역을 표시하지 않습니다."
+        elif ended is None:
+            status = "unknown"
+            message = "사건내역에 종국 여부를 판단할 정보(ultmtDvsCd, csUltmtYmd)가 없어 판정하지 못했습니다."
+        elif ended:
+            status = "case_ended"
+            message = (
+                f"종국된 사건입니다(종국일 {basic.get('csUltmtYmd')}, "
+                f"종국구분코드 {basic.get('ultmtDvsCd')})."
+            )
+            if tab == "기일내역":
+                message += " 사이트는 종국 사건의 기일내역을 표시하지 않습니다."
+        else:
+            status = "no_records"
+            message = "진행 중(미종국)인 사건이며, 이 탭에 등록된 내역이 없습니다."
+        return {"status": status, "message": message, **facts}
 
     def get_case_info(self, court: str, case_number: str) -> dict[str, Any]:
         return self.fetch(court, case_number, "사건내역")

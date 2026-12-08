@@ -150,3 +150,111 @@ def test_requests_are_spaced(monkeypatch):
     client.get_case_schedule("서울중앙지방법원", "2022타경3944")  # GET + POST
     client.get_case_schedule("서울중앙지방법원", "2022타경3944")  # POST
     assert sleeps == [2, 2]
+
+
+SITE_500 = {
+    "errors": {"errorMessage": "사용에 불편을 드려서 죄송합니다. 잠시 후 다시 이용해 주십시오."}
+}
+
+
+def basic(**fields):
+    base = {"userCsNo": "2022타경3944", "ultmtDvsCd": "000", "csUltmtYmd": None, "expCsNo": None}
+    return ok({"ipcheck": True, "dma_csBasInf": {**base, **fields}})
+
+
+def test_checked_nonempty_list_makes_no_extra_request():
+    session = FakeSession([ok({"dlt_dxdyDtsLst": [{"dxdyRslt": "유찰"}]})])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    data = client.fetch_checked("서울중앙지방법원", "2022타경3944", "기일내역")
+    assert "_note" not in data
+    assert [c[0] for c in session.calls] == ["GET", "POST"]
+
+
+def test_checked_empty_schedule_of_ended_case():
+    session = FakeSession(
+        [ok({"dlt_dxdyDtsLst": []}), basic(ultmtDvsCd="201", csUltmtYmd="20251030")]
+    )
+    client = CourtAuctionClient(min_interval=0, session=session)
+    data = client.fetch_checked("서울중앙지방법원", "2022타경3944", "기일내역")
+    assert data["dlt_dxdyDtsLst"] == []
+    assert data["_note"]["status"] == "case_ended"
+    assert data["_note"]["csUltmtYmd"] == "20251030"
+    assert "기일내역을 표시하지 않습니다" in data["_note"]["message"]
+    assert session.calls[2][1].endswith("selectAuctnCsSrchRslt.on")
+
+
+def test_checked_empty_documents_of_running_case():
+    session = FakeSession([ok({"dlt_ofdocDtsLst": [], "dlt_dlvrDtsLst": []}), basic()])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    note = client.fetch_checked("서울중앙지방법원", "2022타경3944", "문건/송달내역")["_note"]
+    assert note["status"] == "no_records"
+
+
+def test_checked_exception_case():
+    session = FakeSession([ok({"dlt_dxdyDtsLst": []}), basic(expCsNo="X1")])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    note = client.fetch_checked("서울중앙지방법원", "2022타경3944", "기일내역")["_note"]
+    assert note["status"] == "exception_case"
+
+
+def test_checked_note_when_check_is_blocked():
+    blocked = make_response({"message": "차단", "data": {"ipcheck": False}})
+    session = FakeSession([ok({"dlt_dxdyDtsLst": []}), blocked])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    note = client.fetch_checked("서울중앙지방법원", "2022타경3944", "기일내역")["_note"]
+    assert note["status"] == "unknown"
+
+
+def test_checked_site_500_for_missing_case_becomes_not_found():
+    session = FakeSession(
+        [make_response(SITE_500, status=500), ok({"ipcheck": True, "dma_csBasInf": None})]
+    )
+    client = CourtAuctionClient(min_interval=0, session=session)
+    with pytest.raises(CaseNotFoundError):
+        client.fetch_checked("서울중앙지방법원", "2025타경100", "기일내역")
+
+
+def test_checked_site_500_for_existing_case_keeps_original_error():
+    session = FakeSession([make_response(SITE_500, status=500), basic()])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    with pytest.raises(ApiError) as excinfo:
+        client.fetch_checked("서울중앙지방법원", "2022타경3944", "문건/송달내역")
+    assert excinfo.value.status_code == 500
+
+
+def test_checked_case_info_is_plain_fetch():
+    session = FakeSession([basic()])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    assert "_note" not in client.fetch_checked("서울중앙지방법원", "2022타경3944", "사건내역")
+
+
+@pytest.mark.parametrize(
+    "tab, body",
+    [
+        ("기일내역", {"ipcheck": True}),
+        ("기일내역", {"dlt_dxdyDtsLst": None}),
+        ("문건/송달내역", {"dlt_dlvrDtsLst": []}),
+    ],
+)
+def test_checked_missing_list_key_is_api_error(tab, body):
+    session = FakeSession([ok(body)])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    with pytest.raises(ApiError, match="형식"):
+        client.fetch_checked("서울중앙지방법원", "2022타경3944", tab)
+    assert len(session.calls) == 2  # 사건내역으로 넘어가지 않는다
+
+
+def test_checked_without_ending_fields_is_unknown():
+    session = FakeSession(
+        [ok({"dlt_dxdyDtsLst": []}), ok({"ipcheck": True, "dma_csBasInf": {"userCsNo": "x"}})]
+    )
+    client = CourtAuctionClient(min_interval=0, session=session)
+    note = client.fetch_checked("서울중앙지방법원", "2022타경3944", "기일내역")["_note"]
+    assert note["status"] == "unknown"
+
+
+def test_checked_empty_list_then_missing_case_raises():
+    session = FakeSession([ok({"dlt_dxdyDtsLst": []}), ok({"ipcheck": True, "dma_csBasInf": None})])
+    client = CourtAuctionClient(min_interval=0, session=session)
+    with pytest.raises(CaseNotFoundError):
+        client.fetch_checked("서울중앙지방법원", "2025타경100", "기일내역")
