@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
+  # README의 이전 방식(Python 3.9 + requirements.txt로 main.py 실행)이 계속 되는지 확인
+  legacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - name: main.py on Python 3.9
+        env:
+          PYTHONPATH: src
+        run: >
+          uv run --no-project --python 3.9
+          --with-requirements requirements.txt --with pytest
+          pytest tests/test_legacy_main.py tests/test_client.py

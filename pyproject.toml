@@ -14,7 +14,7 @@ court-auction = "court_auction.cli:main"
 court-auction-mcp = "court_auction.server:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.17"]
 
 [build-system]
 requires = ["uv_build>=0.9,<0.10"]
@@ -27,3 +27,10 @@ module-name = "court_auction"
 testpaths = ["tests"]
 markers = ["live: 실제 courtauction.go.kr에 요청하는 테스트 (COURT_AUCTION_LIVE=1일 때만 실행)"]
 
+[tool.ruff]
+line-length = 100
+# main.py, cli.py, client.py는 이전 방식(Python 3.9 + requests)으로도 실행된다.
+target-version = "py39"
+
+[tool.ruff.lint]
+extend-select = ["I", "B"]
