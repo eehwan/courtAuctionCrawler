@@ -1,3 +1,2 @@
-pip==25.0.1
-requests==2.32.3
-setuptools==65.5.0
+# uv 없이 `python main.py`(CLI)만 쓸 때. MCP 서버까지 쓰려면 README의 uv 방법 사용.
+requests>=2.32.4
